@@ -2,7 +2,11 @@
 // Os módulos leem e escrevem aqui em vez de trocar variáveis entre si; a fila garante que mensagem, fechamento do dia e
 // cobrança nunca rodam ao mesmo tempo em cima da mesma memória.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { agora } from './util.js';
+
+/** Marca o trabalho de uma mensagem que chegou no privado dela (mensagens.js); a memória do dia anota `privado: true`. */
+export const conversaPrivada = new AsyncLocalStorage();
 
 export const GRUPO_PERMITIDO = (process.env.ALLOWED_GROUP_ID || '').trim(); // vazio = responde em qualquer grupo
 

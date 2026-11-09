@@ -13,6 +13,7 @@ import { enriquecerPerfis } from './perfis.js';
 import { ocupadoAgora } from './agenda.js';
 import { slotsSuspensos, blocoEventosApp, semCorpoSensivel } from './contexto-app.js';
 import { humorDe } from './mongo.js';
+import { podeChamar, contarChamada } from './chamadas.js';
 
 /**
  * Puro. O que a cobrança passa a saber (fase 7), em texto pro prompt que já existe (sem chamada nova): eventos do app de hoje
@@ -193,6 +194,8 @@ export async function verificarCobrancas() {
         console.log(`[cobranca] ${p.nome}: a Nutri falou com ela às ${recente.hora} (mensagem espontânea); não cobro ${slot.nome} de novo`);
         continue;
       }
+      // grupo quieto: depois de LIMITE_CHAMADAS falas dela sem ninguém responder, para até alguém mandar algo (09/11)
+      if (!podeChamar(`cobrança de ${slot.nome} pra ${p.nome}`)) continue;
       const msg = await ia.cobrarRefeicao({
         perfil: p,
         dia,
@@ -222,6 +225,7 @@ export async function verificarCobrancas() {
         textoCobranca = prep.texto;
         if (!textoCobranca.trim()) continue;
         await enviar(estado.memoria.grupo, textoCobranca);
+        contarChamada('cobrança');
         await lembrar({ hora: agora().hora, jid: null, nome: ia.nomeDaBot(), texto: textoCobranca, tipo: 'bot' });
         console.log(`[cobranca] ${p.nome} sem ${slot.nome} (habitual ${hhmmDe(p._hab[slot.id].minutos)}, fuso ${fusoDe(p)})`);
       }

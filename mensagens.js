@@ -12,7 +12,8 @@ import { dossieDe, salvarFicha } from './pessoas.js';
 import { lerEstimativa, descricaoDaAnalise, lerTipoRefeicao, registradasHojeParaPrompt, lerRotuloRefeicao, nomeDoSlot, acharRegistro } from './resumo.js';
 import { visaoDe } from './acompanhamento.js';
 import { agora, dataExtenso, TZ, fusoDe, fusoValido, slotDaHora, minutosDe, hhmmDe, mencionaNome, comTempo, parecePedidoOuPlano, pareceCorrecao, pareceConsumo, pedidoDeAudio, diasAnteriores, ultimaDoChat, marcaDeTempo, registrosDaVirada, ultimaRefeicao, destinoDaRefeicao, JANELA_VIRADA_MIN } from './util.js';
-import { estado, naFila, GRUPO_PERMITIDO } from './estado.js';
+import { estado, naFila, GRUPO_PERMITIDO, conversaPrivada } from './estado.js';
+import { alguemFalou } from './chamadas.js';
 import { enviar, enviarAudio, baixarMidia, meusJids, jidsDoRemetente, jidsDoPrivado, enviadosPeloBot, ACKS_FOTO, acaso, reagir, estaDigitando, pedirHistoricoDoGrupo } from './whatsapp.js';
 import { sintetizar } from './voz.js';
 import { lembrancasPara } from './memoria_semantica.js';
@@ -110,7 +111,8 @@ const MAX_FOTOS = Number(process.env.MAX_FOTOS_JUNTAS) || 6; // teto por anális
 const JANELA_FOTOS_S = Number(process.env.JANELA_FOTOS_S) || 300; // fotos a mais de 5 min não são "o mesmo prato"
 
 const ehFoto = (m) => Boolean(extractMessageContent(m?.message)?.imageMessage);
-const remetenteDe = (m) => (jidsDoRemetente(m?.key || {})[0] || '');
+// no privado não há participant: o remetente é a própria conversa
+const remetenteDe = (m) => jidsDoRemetente(m?.key || {})[0] || (m?.key?.remoteJid && !m.key.remoteJid.endsWith('@g.us') ? m.key.remoteJid : '');
 // o messageTimestamp pode ser número, Long do proto ({ low, high, toNumber }) ou o Long já passado por JSON ({ low, high })
 const segundosDe = (m) => {
   const t = m?.messageTimestamp;
@@ -619,6 +621,7 @@ async function tratarPrivado(msg) {
   const perfil = await buscarPerfil(jidsPriv).catch(() => null);
   const ehAdmin = jidsPriv.includes(ADMIN_PRIVADO) || Boolean(perfil?.jids?.includes(ADMIN_PRIVADO));
   if (!ehAdmin) return;
+  alguemFalou();
   // ---------- texto da página da SEFAZ colado no privado: entra na despensa de verdade ----------
   if (perfil?.onboarded && texto.length > 120 && parsearTextoNfce(texto).itens.length) {
     const jidPriv = msg.key.remoteJid;
@@ -699,20 +702,47 @@ async function tratarPrivado(msg) {
   }
 }
 
+// ---------- Conversa no privado (pedido do dono em 09/11: "tem vezes que não quero mandar no grupo") ----------
+// O administrador com cadastro manda refeição, foto, áudio ou pergunta no privado e ela trata igual ao grupo: registra,
+// responde ali mesmo e guarda na memória do dia marcado como privado. !comandos, link e página da SEFAZ seguem no
+// tratarPrivado. PRIVADO_CONVERSA=off volta ao comportamento antigo (privado só pra !comandos).
+const PRIVADO_CONVERSA = !/^(off|false|0|n[ãa]o)$/i.test(process.env.PRIVADO_CONVERSA || 'on');
+export async function conversaNoPrivado(msg) {
+  if (!PRIVADO_CONVERSA || !ADMIN_PRIVADO || msg.key.fromMe || !msg.message) return false;
+  const conteudo = extractMessageContent(msg.message);
+  if (!conteudo) return false;
+  const texto = (conteudo.conversation || conteudo.extendedTextMessage?.text || conteudo.imageMessage?.caption || '').trim();
+  if (texto.startsWith('!')) return false;
+  if (/^https?:\/\/\S+$/i.test(texto)) return false; // link da SEFAZ: modo de teste do cupom
+  if (texto.length > 120 && parsearTextoNfce(texto).itens.length) return false; // página da SEFAZ colada: despensa
+  const jidsPriv = jidsDoPrivado(msg.key);
+  const perfil = await buscarPerfil(jidsPriv).catch(() => null);
+  const ehAdmin = jidsPriv.includes(ADMIN_PRIVADO) || Boolean(perfil?.jids?.includes(ADMIN_PRIVADO));
+  if (!ehAdmin || !perfil?.onboarded) return false;
+  msg._jidsPrivado = perfil.jids?.length ? perfil.jids : jidsPriv;
+  return true;
+}
+
 // Mensagem do administrador no grupo: tudo o que ela gerar passa primeiro pelo Claude (claude.js, CLAUDE_ESCOPO=admin)
 export async function processar(msg, opcoes) {
+  const remoto = msg?.key?.remoteJid || '';
+  if (remoto && !remoto.endsWith('@g.us') && (await conversaNoPrivado(msg).catch(() => false))) {
+    console.log(`[privado] conversa do administrador no privado: tratada como no grupo`);
+    return comoAdmin(() => conversaPrivada.run(true, () => processarMensagem(msg, { ...opcoes, privado: true })));
+  }
   const jids = msg?.key?.remoteJid?.endsWith('@g.us') && claudeLigado() ? jidsDoRemetente(msg.key) : [];
   if (jids.length && (await remetenteEhAdmin(jids).catch(() => false))) return comoAdmin(() => processarMensagem(msg, opcoes));
   return processarMensagem(msg, opcoes);
 }
 
-async function processarMensagem(msg, { emLote = false, atrasadas = 0, fotosExtras = [] } = {}) {
+async function processarMensagem(msg, { emLote = false, atrasadas = 0, fotosExtras = [], privado = false } = {}) {
   if (!msg.message) return;
   if (msg.key.fromMe && enviadosPeloBot.has(msg.key.id)) return; // resposta do próprio bot
+  // no privado (conversaNoPrivado) "jidGrupo" é a conversa com o administrador: é pra lá que as respostas vão
   const jidGrupo = msg.key.remoteJid;
-  if (!jidGrupo?.endsWith('@g.us')) return tratarPrivado(msg); // fora do grupo: só o administrador, só !comandos
+  if (!jidGrupo?.endsWith('@g.us') && !privado) return tratarPrivado(msg); // fora do grupo: só o administrador, só !comandos
 
-  if (GRUPO_PERMITIDO && jidGrupo !== GRUPO_PERMITIDO) {
+  if (!privado && GRUPO_PERMITIDO && jidGrupo !== GRUPO_PERMITIDO) {
     if (!gruposIgnoradosLogados.has(jidGrupo)) {
       gruposIgnoradosLogados.add(jidGrupo);
       console.log(`[bot] ignorando grupo ${jidGrupo} (ALLOWED_GROUP_ID=${GRUPO_PERMITIDO})`);
@@ -741,23 +771,24 @@ async function processarMensagem(msg, { emLote = false, atrasadas = 0, fotosExtr
   if (!texto && !temImagem && !temAudio && !temPdf) return; // sticker, vídeo, outros documentos etc.
 
   await garantirDiaAtual();
-  if (!GRUPO_PERMITIDO && estado.memoria.grupo !== jidGrupo) {
+  if (!privado && !GRUPO_PERMITIDO && estado.memoria.grupo !== jidGrupo) {
     estado.memoria.grupo = jidGrupo;
     console.log(`[bot] respondendo no grupo ${jidGrupo}. Dica: coloque ALLOWED_GROUP_ID=${jidGrupo} no .env`);
   }
 
-  const jids = jidsDoRemetente(msg.key);
+  const jids = privado ? msg._jidsPrivado || jidsDoPrivado(msg.key) : jidsDoRemetente(msg.key);
   if (!jids.length) return;
+  if (!msg.key.fromMe) alguemFalou(); // gente falou: as chamadas espontâneas dela voltam a valer (chamadas.js)
   const nomeContato = msg.pushName || jids[0].split('@')[0];
   const { dia, hora } = agora();
   const { config } = estado;
 
   // Primeira vez que ela vê esse grupo (ex.: entrou enquanto o bot estava offline): se apresenta antes de tudo
-  if (!jaApresentada(jidGrupo)) await apresentar(jidGrupo, 'primeira mensagem vista no grupo').catch((e) => console.error('[apresentacao]', e.message));
+  if (!privado && !jaApresentada(jidGrupo)) await apresentar(jidGrupo, 'primeira mensagem vista no grupo').catch((e) => console.error('[apresentacao]', e.message));
 
   // Escolha do nome dela (nas 48h após a apresentação). Só mensagens curtas e SEM número: "Lucas, 80kg, 1,80m, secar" é cadastro,
   // não batismo, e não pode gastar uma chamada de IA nem virar nome da bot.
-  if (!config.nomeBot && config.aguardandoNomeDesde && texto && !texto.startsWith('!') && texto.length <= 40 && !/\d/.test(texto)) {
+  if (!privado && !config.nomeBot && config.aguardandoNomeDesde && texto && !texto.startsWith('!') && texto.length <= 40 && !/\d/.test(texto)) {
     const horas = (Date.now() - new Date(config.aguardandoNomeDesde).getTime()) / 36e5;
     if (horas <= 48) {
       const nome = await ia.extrairNomeBot(texto).catch(() => null);
@@ -936,7 +967,8 @@ async function processarMensagem(msg, { emLote = false, atrasadas = 0, fotosExtr
     }
   }
 
-  const motivo = prioridade({ texto, temImagem, temAudio, conteudo });
+  // no privado toda mensagem é com ela: nunca "papo entre eles"
+  const motivo = prioridade({ texto, temImagem, temAudio, conteudo }) || (privado ? 'privado' : null);
   // Conversa entre eles (marca ou responde outro membro, sem chamar a bot): ela só ouve, salvo foto
   if (dirigidaAOutro(conteudo, jids) && motivo !== 'midia' && motivo !== 'mencao' && motivo !== 'resposta-a-ela') {
     await lembrar({ hora, jid: jids[0], nome: perfil.nome, texto, tipo: 'texto' });
@@ -948,7 +980,7 @@ async function processarMensagem(msg, { emLote = false, atrasadas = 0, fotosExtr
     return;
   }
   // !silencio: nesse período só foto/áudio, comando e menção/resposta direta a ela passam; o resto vai só pro histórico
-  if (estado.silencioAte > Date.now() && !['midia', 'mencao', 'resposta-a-ela'].includes(motivo)) {
+  if (estado.silencioAte > Date.now() && !['midia', 'mencao', 'resposta-a-ela', 'privado'].includes(motivo)) {
     await lembrar({ hora, jid: jids[0], nome: perfil.nome, texto, tipo: 'texto' });
     return;
   }
@@ -985,6 +1017,7 @@ async function processarMensagem(msg, { emLote = false, atrasadas = 0, fotosExtr
     console.log(`[retomada] ${perfil.nome}: mensagem de ${Math.round(atrasoMin)} min atrás${msg._resgatada ? ` (resgatada do histórico: ${msg._motivoResgate})` : ''}; ${primeira ? 'pedindo desculpas pela demora' : 'desculpas já pedidas'}`);
   }
   const contextoHorario =
+    (privado ? `CONVERSA NO PRIVADO com ${perfil.nome} (só vocês dois veem; o grupo não vê esta conversa). Trate como trataria no grupo, registre normalmente, e não diga que ele mandou no grupo; ` : '') +
     // dia da semana e data NO FUSO DELA (o "DATA E HORA" do topo é o do grupo; quem mora fora pode já estar no dia seguinte)
     `para ${perfil.nome} agora é ${dataExtenso(diaPessoa)}, ${horaLocal}${eu.cidade ? ` em ${eu.cidade}` : ' (cidade/fuso ainda não informados, pode estar errada)'}; ` +
     `horário de ${slot.nome}; ${perfil.nome} costuma mandar ${slot.nome} ~${habitual}` +

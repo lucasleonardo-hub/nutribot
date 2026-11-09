@@ -30,13 +30,16 @@ import { estado } from './estado.js';
 import { enviar, enviarImagem, enviarAudio } from './whatsapp.js';
 import { enriquecerPerfis } from './perfis.js';
 import { avisarErro, avisarAdmin } from './avisos.js';
+import { podeChamar, contarChamada } from './chamadas.js';
+import { conversaPrivada } from './estado.js';
 
 // ============================================================
 // Memória do dia (RAM + backup no Mongo) e daily note
 // ============================================================
 export async function lembrar(entrada) {
   const { memoria } = estado;
-  memoria.mensagens.push(entrada);
+  // conversa no privado dela (09/11): entra na mesma memória do dia, marcada, pra ela saber que foi dito só entre os dois
+  memoria.mensagens.push(conversaPrivada.getStore() ? { ...entrada, privado: true } : entrada);
   if (memoria.mensagens.length > 600) memoria.mensagens.splice(0, memoria.mensagens.length - 600);
   persistirMemoria(memoria).catch((e) => console.error('[memoria] falha ao persistir:', e.message));
   agendarDiario();
@@ -723,6 +726,7 @@ export const repetirPendentesDrive = () => espelharPessoasNoDrive({ dia: null })
 export async function falaProgramada(tipo) {
   const grupo = estado.memoria.grupo;
   if (!grupo || estado.statusConexao !== 'conectado' || estado.config.vozLigada === false) return;
+  if (!podeChamar(`fala de ${tipo}`)) return;
   const dia = agora().dia;
   const perfis = await enriquecerPerfis(await listarPerfis().catch(() => []), dia);
   if (!perfis.length) return;
@@ -750,6 +754,7 @@ export async function falaProgramada(tipo) {
   }
   // D20: o texto da nota de voz fica guardado (coleção `falas`) pro app (/resumos) e pro arquivo do dia no Drive.
   // Foi dito no grupo, então não é confidência de ninguém.
+  contarChamada(`fala de ${tipo}`);
   await guardarFala({ dia, tipo, texto, audio });
   await lembrar({ hora: agora().hora, jid: null, nome: ia.nomeDaBot(), texto: `(nota de voz) ${texto}`, tipo: 'bot' });
 }
@@ -784,11 +789,13 @@ export async function pedirPesagem() {
   }
   const nomeDe = (p) => p.apelido || p.nome.split(' ')[0];
   if (!semRelogio.length) return; // todo mundo com relógio: nada a pedir
+  if (!podeChamar('pesagem de domingo')) return;
   const texto =
     `⚖️ *Domingo, dia de pesagem!* ${semRelogio.map(nomeDe).join(', ')}: manda o peso de hoje aqui no grupo (de manhã, em jejum, depois do banheiro e antes do café, pra comparar igual toda semana). ` +
     `Eu anoto com a data e já ponho a evolução no resumo da semana hoje à noite. Quem sumir da balança eu cobro. 👀` +
     (comRelogio.length ? ` (${comRelogio.map(nomeDe).join(' e ')}: o teu eu já pego do relógio, tá de boa 😎)` : '');
   await enviar(grupo, texto);
+  contarChamada('pesagem de domingo');
   await lembrar({ hora: agora().hora, jid: null, nome: ia.nomeDaBot(), texto, tipo: 'bot' });
 }
 

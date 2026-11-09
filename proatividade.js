@@ -5,6 +5,7 @@
 // se houve resposta) pra ela aprender a não ser inconveniente. podeIntervir é pura (testável).
 import { colecao } from './mongo.js';
 import { estado } from './estado.js';
+import { podeChamar, contarChamada } from './chamadas.js';
 import { enviar } from './whatsapp.js';
 import * as ia from './gemini.js';
 import { agora, fusoDe, minutosDe } from './util.js';
@@ -92,6 +93,7 @@ export async function considerarIntervencao({ perfil, pensamento, dia, persona, 
     const decisao = podeIntervir({ hora, dia, hojeNoGrupo, ultimas, mensagensBotHoje, assunto, confianca: pensamento.confianca ?? CONFIANCA_MINIMA, minutosDesdeMsgPessoa });
     console.log(`[proatividade] ${perfil.nome.split(' ')[0]}: ${decisao.ok ? 'vou falar' : 'não falo'} (${decisao.motivo})`);
     if (!decisao.ok) return null;
+    if (!podeChamar(`intervenção pra ${perfil.nome.split(' ')[0]}`)) return null;
     const texto = await ia.redigirIntervencao({ perfil, pensamento, persona, dia, jaDito: mensagensBotHoje.slice(-6) }).catch((e) => (console.warn('[proatividade] redação falhou:', e.message), ''));
     const limpo = concordarVocativos(corrigirGirias(String(texto || '').trim()), { genero: perfil.genero });
     if (!limpo || limpo.length > 420 || /^silencio\W*$/i.test(limpo)) {
@@ -103,6 +105,7 @@ export async function considerarIntervencao({ perfil, pensamento, dia, persona, 
       return null;
     }
     await enviar(estado.memoria.grupo, limpo);
+    contarChamada('intervenção');
     if (lembrar) await lembrar({ hora: agora().hora, jid: null, nome: ia.nomeDaBot(), texto: limpo, tipo: 'bot' }).catch(() => {});
     const doc = {
       dia,

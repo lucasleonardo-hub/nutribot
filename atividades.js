@@ -6,6 +6,7 @@
 import { colecao, salvarPerfil, listarPerfis } from './mongo.js';
 import { enviar } from './whatsapp.js';
 import { estado } from './estado.js';
+import { podeChamar, contarChamada } from './chamadas.js';
 import { distanciaM, localDe } from './lugares.js';
 import { fusoDe, agora } from './util.js';
 
@@ -142,6 +143,8 @@ export async function verificarAtividades({ lembrar } = {}) {
         // avisou antes que ia ter e a localização não desmente: soma sem perguntar no grupo
         const minutos = duracaoMin(a);
         await registrar(perfil, dia, a, { feita: true, kcal: kcalAtividade(a.met, perfil.peso, minutos), minutos, como: 'confirmada', detalhe: `avisou que ia ter; ${av.motivo}` });
+      } else if (grupo && !podeChamar(`pergunta de ${a.nome} pra ${perfil.nome.split(' ')[0]}`)) {
+        // grupo quieto (chamadas.js): não pergunta nem marca; tenta de novo no próximo ciclo
       } else {
         // pergunta uma vez; a resposta curta ("teve", "não rolou") resolve em responderPendente
         const pendentes = [...(perfil.atividadesPendentes || []), { id: a.id, dia, perguntadoEm: new Date().toISOString(), motivo: av.motivo }];
@@ -149,6 +152,7 @@ export async function verificarAtividades({ lembrar } = {}) {
         if (grupo && estado.statusConexao === 'conectado') {
           const texto = `${perfil.nome.split(' ')[0]}, teve ${a.nome} hoje? Não consegui ver pelo celular (${av.motivo}). Me diz "teve" ou "não teve" que eu acerto teu gasto do dia. 🏐`;
           await enviar(grupo, texto).catch(() => {});
+          contarChamada('pergunta de atividade');
           if (lembrar) await lembrar({ hora: agora().hora, jid: null, nome: 'bot', texto, tipo: 'bot' }).catch(() => {});
         }
         console.log(`[atividades] ${perfil.nome}: ${a.nome} ${dia} em dúvida (${av.motivo}); perguntei`);

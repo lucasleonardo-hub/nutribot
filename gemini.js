@@ -340,7 +340,7 @@ function blocoHistorico(mensagens, limite = 60) {
   if (!mensagens?.length) return '(nenhuma mensagem ainda hoje)';
   return mensagens
     .slice(-limite)
-    .map((m) => `[${m.hora}] ${m.nome}: ${encurtarFala(m)}`)
+    .map((m) => `[${m.hora}] ${m.nome}${m.privado ? ' (no privado, o grupo não viu)' : ''}: ${encurtarFala(m)}`)
     .join('\n');
 }
 

@@ -11,6 +11,7 @@ import { buscarPorCodigo, buscarPorNome } from './off.js';
 import { ancorasDe } from './taco.js';
 import { enviar } from './whatsapp.js';
 import { estado } from './estado.js';
+import { podeChamar, contarChamada } from './chamadas.js';
 import { agora, fusoDe, diasAnteriores } from './util.js';
 import * as ia from './gemini.js';
 
@@ -475,10 +476,12 @@ export async function perguntarCompra(perfil, lugar, { lembrar } = {}) {
   if (perfil.despensaPerguntaEm === dia) return false; // uma por dia
   const recente = await colecao('notas').findOne({ jid: jidDe(perfil), criadoEm: { $gte: new Date(Date.now() - 3 * 3600_000) } }).catch(() => null);
   if (recente) return false; // já mandou a nota
+  if (!podeChamar(`pergunta de compra pra ${perfil.nome.split(' ')[0]}`)) return false;
   const onde = lugar?.nome ? `no ${lugar.nome}` : `no ${lugar?.tipo || 'mercado'}`;
   const texto = `${perfil.nome.split(' ')[0]}, vi que você passou ${onde} agora há pouco. Comprou algo pra despensa? Manda a foto do cupom (ou lê o QR no app) que eu anoto. Se não foi comida, só diz "nada". 🧺`;
   await salvarPerfilDespensa(perfil, { despensaPerguntaEm: dia });
   await enviar(grupo, texto).catch(() => {});
+  contarChamada('pergunta de compra');
   if (lembrar) await lembrar({ hora: agora().hora, jid: null, nome: 'bot', texto, tipo: 'bot' }).catch(() => {});
   console.log(`[despensa] perguntei a ${perfil.nome} se comprou algo (${onde})`);
   return true;
@@ -497,11 +500,13 @@ export async function perguntarValidades({ lembrar } = {}) {
     const lista = await listarDespensa(perfil).catch(() => []);
     const vencidos = lista.filter((i) => i.perecivel && i.alimento !== false && i.estado !== 'acabou' && diasAte(i.validadeEm, hoje) <= 0 && i.perguntadoEm !== hoje && (!i.perguntadoEm || diasAte(hoje, i.perguntadoEm) <= -3));
     if (!vencidos.length) continue;
+    if (!podeChamar(`validade da despensa pra ${perfil.nome.split(' ')[0]}`)) return;
     const alvo = vencidos.sort((a, b) => a.validadeEm.localeCompare(b.validadeEm))[0];
     const outros = vencidos.length > 1 ? ` (e mais ${vencidos.length - 1} perecível(is) na mesma situação)` : '';
     const texto = `${perfil.nome.split(' ')[0]}, ainda tem ${alvo.item} aí? Comprou dia ${alvo.compradoEm.slice(8, 10)}/${alvo.compradoEm.slice(5, 7)} e já passou o prazo típico${outros}. Me diz "tem" ou "acabou" que eu acerto a despensa. 🧺`;
     await colecao('despensa').updateMany({ _id: { $in: vencidos.map((v) => v._id) } }, { $set: { perguntadoEm: hoje } });
     await enviar(grupo, texto).catch(() => {});
+    contarChamada('validade da despensa');
     if (lembrar) await lembrar({ hora: agora().hora, jid: null, nome: 'bot', texto, tipo: 'bot' }).catch(() => {});
     console.log(`[despensa] perguntei a ${perfil.nome} sobre ${alvo.item}`);
   }
