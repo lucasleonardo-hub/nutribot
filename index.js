@@ -41,7 +41,7 @@ import { verificarAtividades } from './atividades.js';
 import { perguntarValidades, receberNotaDoApp } from './despensa.js';
 import { pensarTodos } from './pensamentos.js';
 import { tokensRelogio } from './relogio.js';
-import { enviar as enviarZap } from './whatsapp.js';
+import { enviar as enviarZap, grupoDesligado } from './whatsapp.js';
 import { lembrar } from './dia.js';
 import { criarApi } from './api.js';
 import { tratarMcp } from './mcp.js';
@@ -358,7 +358,8 @@ async function checarDrive() {
     // 20/10: a sessão caiu 16 dias depois do último pareamento. O WhatsApp desliga os aparelhos conectados quando o celular
     // principal fica ~14 dias sem abrir o app: toda segunda o dono recebe no privado o lembrete de abrir o WhatsApp do
     // celular da bot (só sai com a bot conectada; nenhum custo de IA).
-    cron.schedule('0 10 * * 1', () => avisarAdmin('celular-da-bot', 'lembrete semanal: abra o WhatsApp no celular da Nutri (o do eSIM) hoje, com internet. Se ele ficar uns 14 dias sem abrir, o WhatsApp desconecta a Nutri.').catch(() => {}), { timezone: TZ });
+    // 04/12: sem grupo (GRUPO_DESLIGADO), o WhatsApp não é mais usado e o lembrete não sai
+    if (!grupoDesligado()) cron.schedule('0 10 * * 1', () => avisarAdmin('celular-da-bot', 'lembrete semanal: abra o WhatsApp no celular da Nutri (o do eSIM) hoje, com internet. Se ele ficar uns 14 dias sem abrir, o WhatsApp desconecta a Nutri.').catch(() => {}), { timezone: TZ });
     cron.schedule('59 23 * * *', () => naFila('cron', () => fecharDia()), { timezone: TZ });
     console.log(`[cron] resumo diário agendado para 23:59 (${TZ})`);
 
