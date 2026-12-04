@@ -44,6 +44,7 @@ import { tokensRelogio } from './relogio.js';
 import { enviar as enviarZap } from './whatsapp.js';
 import { lembrar } from './dia.js';
 import { criarApi } from './api.js';
+import { tratarMcp } from './mcp.js';
 import { garantirIndicesApp } from './api-auth.js';
 
 // ============================================================
@@ -223,6 +224,10 @@ app.get('/logout', async (req, res) => {
 // API v1 do app NutriBot (Android): só leitura, token de aparelho (pareado com !app no privado do admin). O express.json
 // e os erros em { erro: { codigo, mensagem } } valem só dentro de /api/v1; as rotas acima não mudam.
 app.use('/api/v1', criarApi());
+// Conector MCP do Muse (mcp.js): Streamable HTTP sem sessão; GET/DELETE não existem nesse modo
+app.post('/mcp', express.json({ limit: '4mb' }), tratarMcp);
+app.get('/mcp', (_req, res) => res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'use POST' }, id: null }));
+app.delete('/mcp', (_req, res) => res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'use POST' }, id: null }));
 app.listen(PORT, () => console.log(`[http] servidor na porta ${PORT} (GET /, /privacidade, /ping, /qr, /estado, /status?token=, /logout?token=)`));
 console.log('[http] API do app em /api/v1 (POST /parear; GET /perfis, /perfis/:id/{hoje,refeicoes,progresso,corpo,nutri,resumos,eventos}, /integracoes; escrita: refeicoes, humor, eventos, pesagens, perfil)');
 

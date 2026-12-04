@@ -31,6 +31,8 @@ export const chamadasSemResposta = () => Number(estado.config?.chamadasSemRespos
 
 /** Pode puxar assunto agora? Loga o motivo quando não pode. */
 export function podeChamar(tipo) {
+  // sem grupo (04/12): nenhuma fala espontânea, e nenhuma chamada de IA gasta pra redigir uma
+  if (/^(1|true|sim|on)$/i.test(String(process.env.GRUPO_DESLIGADO || '').trim())) return false;
   const n = chamadasSemResposta();
   if (n < LIMITE_CHAMADAS) return true;
   console.log(`[chamadas] ${tipo}: não falo (${n} chamadas seguidas sem resposta, a última em ${estado.config.chamadasSemResposta.ultima || '?'}); espero alguém mandar algo`);

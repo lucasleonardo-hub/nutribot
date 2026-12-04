@@ -1,6 +1,7 @@
 // whatsapp.js - Conexão com o WhatsApp (Baileys): pareamento por QR, reconexão com backoff, detecção de entrada em grupo,
 // envio com pausa humana e alerta de desconexão. Quem decide o que fazer com cada mensagem é mensagens.js (via handlers).
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import pino from 'pino';
 import { digitandoRecente } from './consciencia.js';
 import qrcodeTerminal from 'qrcode-terminal';
@@ -62,8 +63,35 @@ export const ACKS_FOTO = [
 ];
 export const acaso = (lista) => lista[Math.floor(Math.random() * lista.length)];
 
+// ---------- Desvio dos envios (04/12: o grupo acabou; o dono conversa pelo Muse, via conector MCP em mcp.js) ----------
+// 1) Dentro de capturarEnvios (uma ferramenta do conector rodando um !comando), o que iria pro WhatsApp volta como texto
+//    ou imagem pra ferramenta, e nada sai no WhatsApp (funciona até com o WhatsApp desconectado).
+// 2) GRUPO_DESLIGADO=1: nada é mandado pra grupo (@g.us); o resto do bot (fechamento do dia, Drive, app) segue igual.
+const captura = new AsyncLocalStorage();
+export const grupoDesligado = () => /^(1|true|sim|on)$/i.test(String(process.env.GRUPO_DESLIGADO || '').trim());
+/** Roda fn e devolve tudo o que ela tentou mandar: [{ tipo: 'texto'|'imagem'|'audio', texto?, buffer? }]. */
+export async function capturarEnvios(fn) {
+  const saida = [];
+  await captura.run(saida, fn);
+  return saida;
+}
+function desviar(jid, item) {
+  const c = captura.getStore();
+  if (c) {
+    c.push(item);
+    return { key: { id: `mcp-${Date.now()}-${c.length}`, remoteJid: jid, fromMe: true }, capturado: true };
+  }
+  if (grupoDesligado() && String(jid || '').endsWith('@g.us')) {
+    console.log(`[grupo] desligado (GRUPO_DESLIGADO): ${item.tipo} não enviado${item.texto ? `: ${String(item.texto).slice(0, 60)}` : ''}`);
+    return { key: null, desligado: true };
+  }
+  return null;
+}
+
 /** Manda texto pro grupo (ou pessoa), no formato do WhatsApp, sem a linha ATUALIZAR, com pausa humana (salvo rapido). */
 export async function enviar(jid, texto, quoted, { rapido = false } = {}) {
+  const desviado = desviar(jid, { tipo: 'texto', texto: semLinhaAtualizar(texto) });
+  if (desviado) return desviado;
   const sock = estado.sock;
   if (!sock) throw new Error('WhatsApp ainda não conectado');
   await sock.sendPresenceUpdate('composing', jid).catch(() => {});
@@ -79,6 +107,8 @@ export async function enviar(jid, texto, quoted, { rapido = false } = {}) {
 
 /** Manda uma imagem (Buffer PNG/JPEG) com legenda opcional. */
 export async function enviarImagem(jid, buffer, legenda, quoted) {
+  const desviado = desviar(jid, { tipo: 'imagem', buffer, texto: legenda || '' });
+  if (desviado) return desviado;
   const sock = estado.sock;
   if (!sock) throw new Error('WhatsApp ainda não conectado');
   const r = await sock.sendMessage(jid, { image: buffer, caption: legenda ? protegerNumeros(paraWhatsApp(legenda)) : undefined }, quoted ? { quoted } : undefined);
@@ -88,6 +118,8 @@ export async function enviarImagem(jid, buffer, legenda, quoted) {
 
 /** Manda uma nota de voz (Buffer ogg/opus). */
 export async function enviarAudio(jid, buffer, quoted) {
+  const desviado = desviar(jid, { tipo: 'audio', buffer });
+  if (desviado) return desviado;
   const sock = estado.sock;
   if (!sock) throw new Error('WhatsApp ainda não conectado');
   await sock.sendPresenceUpdate('recording', jid).catch(() => {});
